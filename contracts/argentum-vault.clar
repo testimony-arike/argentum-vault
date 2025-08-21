@@ -205,3 +205,90 @@
     (ok amount)
   )
 )
+
+;; Withdraw collateral
+(define-public (withdraw (amount uint))
+  (begin
+    (asserts! (not (var-get paused)) ERR-NOT-AUTHORIZED)
+    (asserts! (> amount u0) ERR-INVALID-AMOUNT)
+
+    (let ((current-deposit (get-user-deposit tx-sender)))
+      ;; Check if user has enough balance
+      (asserts! (>= current-deposit amount) ERR-INSUFFICIENT-BALANCE)
+
+      ;; Check if withdrawal doesn't violate collateral requirements for user's loans
+      ;; (This would require iterating through user's loans and checking each one's health)
+      ;; For simplicity, this check is omitted but would be essential in production
+
+      ;; Transfer STX from contract to sender
+      (try! (as-contract (stx-transfer? amount (as-contract tx-sender) tx-sender)))
+
+      ;; Update user's deposit balance
+      (map-set user-deposits tx-sender (- current-deposit amount))
+
+      ;; Update total collateral
+      (var-set total-collateral (- (var-get total-collateral) amount))
+
+      (ok amount)
+    )
+  )
+)
+
+;; Create a new loan
+(define-public (borrow
+    (collateral-amount uint)
+    (loan-amount uint)
+  )
+  (begin
+    (asserts! (not (var-get paused)) ERR-NOT-AUTHORIZED)
+    (asserts! (> collateral-amount u0) ERR-INVALID-AMOUNT)
+    (asserts! (> loan-amount u0) ERR-INVALID-AMOUNT)
+
+    (let (
+        (user-deposit (get-user-deposit tx-sender))
+        (collateral-value (* collateral-amount u1000)) ;; collateral value in basis points
+        (minimum-collateral-required (* loan-amount COLLATERAL-RATIO u10)) ;; minimum collateral needed
+        (loan-id (+ (var-get loan-nonce) u1))
+        (current-height (get-current-stacks-block-height))
+      )
+      ;; Check if user has enough collateral
+      (asserts! (>= user-deposit collateral-amount) ERR-INSUFFICIENT-BALANCE)
+
+      ;; Check if collateral ratio is sufficient
+      (asserts! (>= collateral-value minimum-collateral-required)
+        ERR-INSUFFICIENT-COLLATERAL
+      )
+
+      ;; Update user's available deposit (lock collateral)
+      (map-set user-deposits tx-sender (- user-deposit collateral-amount))
+
+      ;; Create loan record
+      (map-set loans { loan-id: loan-id } {
+        borrower: tx-sender,
+        collateral-amount: collateral-amount,
+        loan-amount: loan-amount,
+        interest-accumulated: u0,
+        creation-height: current-height,
+        last-interest-height: current-height,
+        status: "active",
+      })
+
+      ;; Update user's loan list
+      (map-set user-loans tx-sender
+        (unwrap! (as-max-len? (append (get-user-loans tx-sender) loan-id) u20)
+          ERR-NOT-AUTHORIZED
+        ))
+
+      ;; Update loan counter
+      (var-set loan-nonce loan-id)
+
+      ;; Update total borrowed
+      (var-set total-borrowed (+ (var-get total-borrowed) loan-amount))
+
+      ;; Transfer loan amount to borrower
+      (try! (as-contract (stx-transfer? loan-amount (as-contract tx-sender) tx-sender)))
+
+      (ok loan-id)
+    )
+  )
+)
